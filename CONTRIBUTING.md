@@ -24,6 +24,8 @@ those with `scripts/build_app.sh`.
   the built `KeepAlive.zip` to the run so you can try a pull request without building it.
 - Tooling updates arrive as pull requests: Dependabot for the actions, and the Update tools
   workflow every Monday for the Xcode runner image and the lint tools in `.github/ci.env`.
+- GitHub's hosted Macs are sometimes short of capacity. When a build fails only because
+  it got no Mac or lost its network, the Retry build workflow runs it again by itself.
 - Keep the interface native: system fonts, system colors, standard controls. Follow
   the [Human Interface Guidelines](https://developer.apple.com/design/human-interface-guidelines/).
 - Every user-facing string goes through `Resources/Localizable.xcstrings`, with a German

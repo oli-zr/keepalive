@@ -1,0 +1,80 @@
+name: Retry build
+
+# GitHub's hosted Macs are short of capacity (https://github.com/actions/runner-images/issues/15291).
+# A build job then gets no Mac and is cancelled after 15 minutes, or loses its network while
+# uploading KeepAlive.zip. When a Build run failed only for such a reason, this workflow runs the
+# failed jobs again, up to three times. A failure in the code itself is left alone.
+# Like every workflow_run workflow, it only takes effect from main.
+on:
+  workflow_run:
+    workflows: [Build]
+    types: [completed]
+
+permissions:
+  contents: read
+
+# One retry loop per Build run. Each re-run finishes the Build run again and starts this
+# workflow once more; that copy waits here and then finds nothing left to do.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.workflow_run.id }}
+
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    # Up to three re-runs, each waiting up to 15 minutes for a Mac and up to 30 to build.
+    timeout-minutes: 150
+    permissions:
+      actions: write  # re-run the Build workflow
+      checks: read    # read why its jobs failed
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
+      BRANCH: ${{ github.event.workflow_run.head_branch }}
+      # The first run plus three re-runs.
+      MAX_ATTEMPTS: 4
+      # What GitHub writes on a job that failed through no fault of the code.
+      GITHUB_FAULTS: "was not acquired by Runner|Failed to CreateArtifact"
+    steps:
+      - name: Re-run jobs that failed for GitHub's reasons
+        run: |
+          while :; do
+            run="$(gh run view "$RUN_ID" \
+              --json attempt,status,conclusion --jq '"\(.attempt) \(.status) \(.conclusion)"')"
+            read -r attempt status conclusion <<< "$run"
+            if [ "$status" != completed ] || [ "$conclusion" != failure ]; then
+              echo "Attempt $attempt of the Build run is $status, $conclusion."
+              exit 0
+            fi
+
+            failed="$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/jobs?filter=latest" \
+              --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .id')"
+            for job in $failed; do
+              if ! gh api "repos/$GH_REPO/check-runs/$job/annotations" --jq '.[].message' \
+                | grep -Eq "$GITHUB_FAULTS"; then
+                echo "Job $job failed for a reason in the code, so it is not run again."
+                exit 0
+              fi
+            done
+
+            # A re-run joins the Build run's concurrency group and would cancel a newer run.
+            newest="$(gh run list --workflow build.yml --branch "$BRANCH" --limit 1 \
+              --json databaseId --jq '.[0].databaseId')"
+            if [ "$newest" != "$RUN_ID" ]; then
+              echo "A newer Build run exists for $BRANCH, so this one is not run again."
+              exit 0
+            fi
+
+            if [ "$attempt" -ge "$MAX_ATTEMPTS" ]; then
+              echo "::error::The Build run still failed for GitHub's reasons after $attempt attempts."
+              exit 1
+            fi
+
+            echo "Attempt $attempt failed for GitHub's reasons. Running the failed jobs again."
+            gh run rerun "$RUN_ID" --failed
+            until [ "$(gh run view "$RUN_ID" --json attempt,status \
+              --jq "select(.attempt > $attempt and .status == \"completed\") | 1")" = 1 ]; do
+              sleep 60
+            done
+          done

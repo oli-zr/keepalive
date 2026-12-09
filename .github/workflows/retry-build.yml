@@ -51,8 +51,8 @@ jobs:
             failed="$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/jobs?filter=latest" \
               --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .id')"
             for job in $failed; do
-              if ! gh api "repos/$GH_REPO/check-runs/$job/annotations" --jq '.[].message' \
-                | grep -Eq "$GITHUB_FAULTS"; then
+              messages="$(gh api "repos/$GH_REPO/check-runs/$job/annotations" --jq '.[].message')"
+              if ! grep -Eq "$GITHUB_FAULTS" <<< "$messages"; then
                 echo "Job $job failed for a reason in the code, so it is not run again."
                 exit 0
               fi
